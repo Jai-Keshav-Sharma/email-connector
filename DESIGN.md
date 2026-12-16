@@ -1,6 +1,6 @@
 # Email Connector — Design Notes
 
-Status: **design agreed, implementation not started.**
+Status: **design agreed, v1 implemented.**
 Last updated: 2026-12-16
 Purpose: capture every agreed decision so nothing is lost between sessions.
 
@@ -78,6 +78,7 @@ and returns 200 in milliseconds. Everything slow happens in the worker.
 | `PUBLIC_BASE_URL` | required | Public HTTPS origin; webhook and OAuth URLs derive from it. |
 | `GOOGLE_CLIENT_ID` | required for Gmail | OAuth client. |
 | `GOOGLE_CLIENT_SECRET` | required for Gmail | OAuth client secret. |
+| `GOOGLE_PUBSUB_TOPIC` | required for Gmail | Full topic name, e.g. `projects/my-project/topics/gmail-push`. |
 | `GOOGLE_PUBSUB_AUDIENCE` | required for Gmail | Expected audience of the Pub/Sub push OIDC token. |
 | `MICROSOFT_CLIENT_ID` | required for Outlook | Entra app client id. |
 | `MICROSOFT_CLIENT_SECRET` | required for Outlook | Entra app secret. |
@@ -110,8 +111,9 @@ registered in the Google and Microsoft apps exactly.
    account, and starts the watch/subscription.
 5. The callback returns a small HTML page: "Mailbox connected."
 
-The account is created only when the callback succeeds. The admin never types an
-email address; the provider tells us which mailbox was authorized.
+The mailbox address is learned only in the callback; the admin never types an
+email address. The pending record exists so the callback knows which namespace
+to attach the mailbox to; it is removed if the callback fails.
 
 ### Scopes
 
@@ -310,6 +312,7 @@ Job types:
 
 - `sync_account` — pull changes for one account and enqueue `process_message`.
 - `process_message` — fetch, normalize, tag, label.
+- `renew_account` — extend the Gmail watch or Graph subscription before expiry.
 
 Retries: transient failures (429, 5xx, timeouts, network) are retried with
 exponential backoff at 30 s, 2 m, 10 m, 1 h, 6 h; after six attempts the job is
@@ -317,8 +320,11 @@ exponential backoff at 30 s, 2 m, 10 m, 1 h, 6 h; after six attempts the job is
 immediately. A 401 triggers one token refresh; if it still fails, the account is
 marked `needs_reauth`.
 
-Watch and subscription renewal is a periodic tick over the accounts collection,
-not a job.
+Watch and subscription renewal is driven by a periodic maintenance tick over the
+accounts collection. When an account's watch is inside its renewal window the
+tick enqueues a `renew_account` job, so provider calls stay inside the worker
+with leases and retries. A permanent renewal failure marks the account
+`needs_reauth`.
 
 ---
 
@@ -394,17 +400,18 @@ Outlook uses `POST /me/messages/{id}/reply`, which threads natively.
 }
 ```
 
-`provider` is `gmail` or `outlook`. `status` is `active`, `needs_reauth`, or
-`disabled`. Outlook accounts store `subscription_id` and `client_state` in
-`watch` instead of a history cursor, and `cursor.delta_link` instead of
-`history_id`.
+`provider` is `gmail` or `outlook`. `status` is `pending` before OAuth
+completes, `active` while syncing, `needs_reauth` when the grant is dead, and
+`error` if notification setup failed during the OAuth callback. Outlook accounts
+store `subscription_id` and `client_state` in `watch` and
+`cursor.delta_link` instead of `history_id`.
 
 ### `jobs`
 
-As shown in §9. Indexes: `(status, run_at)` and a partial unique index on
-`(job_type, account_id)` for `sync_account` where status is `pending` or
-`running`, plus `(account_id, payload.message_id)` for `process_message` with the
-same partial filter.
+As shown in §9. Indexes: `(status, run_at)`, `account_id`, and a partial unique
+index on `(job_type, account_id, payload.message_id)` where `active` is `true`.
+`active` flips to `false` when a job finishes or fails permanently, so the
+unique index is the dedupe gate for all three job types.
 
 ### `messages` (dedupe)
 
@@ -427,10 +434,15 @@ Unique index `(account_id, message_id)`. This is the duplicate gate: a message i
 processed once no matter how many notifications arrive or how often a delta is
 replayed.
 
+Status moves `pending` → `classified` (tagging call done, tags and `run_id`
+stored) → `tagged` (labels applied), or to `skipped` / `failed` with the reason
+in `error`. On a retry after a labelling failure the stored tags are reused, so
+the tagging service is called once per message.
+
 ### `oauth_states`
 
-`{state, namespace, provider, created_at}` with a TTL index of 10 minutes.
-Single use.
+`{state, account_id, created_at}` with a TTL index of 10 minutes. The pending
+account holds `namespace` and `provider`. Single use.
 
 ### `sends` (reserved)
 
