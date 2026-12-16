@@ -20,6 +20,7 @@ It holds the Gmail and Microsoft Graph credentials, receives push notifications,
 
 <p align="center">
   <a href="#how-it-works">How it works</a> ·
+  <a href="#in-gmail">In Gmail</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#connect-a-mailbox">Connect a mailbox</a> ·
   <a href="#provider-setup">Provider setup</a> ·
@@ -47,6 +48,16 @@ Graph ────push────────┘                               
 5. **Tag and label.** The worker calls the tagging service, adds the returned tags as labels or categories, and records the result on the message document.
 
 One FastAPI process runs the API and an in-process worker; there is no second container. MongoDB is the only state store, so several replicas are safe because job claiming is atomic. See [DESIGN.md](DESIGN.md) for the full design and decisions.
+
+## In Gmail
+
+The connector creates missing labels and applies every tag returned by the tagging service. A thread can match tags from several buckets at once:
+
+![Gmail thread with payment_issue, product_inquiry, product_issue, quality_issue, and services_inquiry labels](docs/screenshots/gmail-multi-tag.png)
+
+A single-tag thread follows the same path:
+
+![Gmail thread with a product_inquiry label](docs/screenshots/gmail-single-tag.png)
 
 ## Quick start
 
