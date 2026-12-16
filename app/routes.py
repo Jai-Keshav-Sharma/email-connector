@@ -1,0 +1,229 @@
+import asyncio
+import base64
+import binascii
+import json
+import logging
+import secrets
+from html import escape
+
+import requests
+from fastapi import APIRouter, Query, Request, Security
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+)
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2 import id_token
+
+from app import connections, store
+from app.auth import require_admin_key
+from app.errors import api_error
+from app.models import AccountIdRequest, AccountRequest
+from app.providers.base import ProviderNotConfigured
+from app.settings import settings
+
+logger = logging.getLogger("app")
+
+public_router = APIRouter(tags=["public"])
+admin_router = APIRouter(
+    prefix="/admin",
+    tags=["admin"],
+    dependencies=[Security(require_admin_key)],
+)
+
+
+@public_router.get("/health", tags=["ops"])
+async def health() -> dict[str, str]:
+    """Liveness probe: the process is up and serving requests."""
+    return {"status": "ok"}
+
+
+# --- admin ---
+
+
+@admin_router.post("/accounts")
+async def connect_account(payload: AccountRequest) -> dict:
+    """Start connecting a mailbox; open auth_url in a browser to finish."""
+    try:
+        return await connections.begin_connection(
+            payload.namespace, payload.provider
+        )
+    except ProviderNotConfigured as exc:
+        raise api_error(400, "provider_not_configured", str(exc)) from exc
+
+
+@admin_router.get("/accounts")
+async def list_accounts() -> list[dict]:
+    """List connected mailboxes without credentials."""
+    return await connections.list_accounts()
+
+
+@admin_router.post("/account/delete")
+async def delete_account(payload: AccountIdRequest) -> dict:
+    """Stop notifications and delete an account."""
+    if not await connections.disconnect_account(payload.account_id):
+        raise api_error(
+            404, "account_not_found", f"Account {payload.account_id!r} not found"
+        )
+    return {"account_id": payload.account_id, "deleted": True}
+
+
+@admin_router.post("/account/sync")
+async def sync_account(payload: AccountIdRequest) -> dict:
+    """Queue an immediate sync for an account."""
+    try:
+        found = await connections.request_sync(payload.account_id)
+    except connections.AccountNotActive as exc:
+        raise api_error(400, "account_not_active", str(exc)) from exc
+    if not found:
+        raise api_error(
+            404, "account_not_found", f"Account {payload.account_id!r} not found"
+        )
+    return {"account_id": payload.account_id, "queued": True}
+
+
+# --- oauth callback ---
+
+
+@public_router.get("/oauth/{provider}/callback")
+async def oauth_callback(
+    provider: str,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> HTMLResponse:
+    if provider not in ("gmail", "outlook"):
+        raise api_error(404, "not_found", "Unknown provider")
+    if error:
+        raise api_error(
+            400, "oauth_denied", f"Authorization was not granted: {error}"
+        )
+    if not code or not state:
+        raise api_error(400, "bad_request", "Missing code or state")
+
+    try:
+        account = await connections.complete_connection(provider, code, state)
+    except connections.InvalidState as exc:
+        raise api_error(400, "invalid_state", str(exc)) from exc
+    except connections.ConnectionFailed as exc:
+        raise api_error(502, "connection_failed", str(exc)) from exc
+
+    return HTMLResponse(
+        "<h1>Mailbox connected</h1>"
+        f"<p>{escape(account['email'])}</p>"
+    )
+
+
+# --- webhooks ---
+
+
+@public_router.post("/webhooks/gmail")
+async def gmail_webhook(request: Request) -> dict:
+    if not settings.google_pubsub_audience:
+        raise api_error(401, "unauthorized", "Gmail push is not configured")
+
+    header = request.headers.get("authorization", "")
+    if not header.startswith("Bearer "):
+        raise api_error(401, "unauthorized", "Missing bearer token")
+    token = header.removeprefix("Bearer ").strip()
+    try:
+        await asyncio.to_thread(
+            _verify_google_token, token, settings.google_pubsub_audience
+        )
+    except (ValueError, GoogleAuthError, requests.RequestException) as exc:
+        raise api_error(401, "unauthorized", f"Invalid Pub/Sub token: {exc}") from exc
+
+    try:
+        body = await request.json()
+        data = base64.b64decode(body["message"]["data"])
+        decoded = json.loads(data)
+        email_address = decoded["emailAddress"]
+    except (KeyError, TypeError, ValueError, binascii.Error) as exc:
+        raise api_error(400, "bad_request", "Invalid Pub/Sub payload") from exc
+
+    account = await store.get_account_by_email("gmail", email_address)
+    if account is None or account["status"] != "active":
+        return {"status": "ignored"}
+    await store.enqueue_job("sync_account", account["account_id"])
+    return {"status": "queued"}
+
+
+@public_router.api_route("/webhooks/graph", methods=["GET", "POST"])
+async def graph_webhook(
+    request: Request,
+    validation_token: str | None = Query(default=None, alias="validationToken"),
+) -> Response:
+    if validation_token is not None:
+        return PlainTextResponse(validation_token)
+
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise api_error(400, "bad_request", "Invalid notification payload") from exc
+    if not isinstance(body, dict):
+        raise api_error(400, "bad_request", "Invalid notification payload")
+
+    for notification in body.get("value", []):
+        if not isinstance(notification, dict):
+            continue
+        account = await _verified_graph_account(notification)
+        if account is None or account["status"] != "active":
+            continue
+        await store.enqueue_job("sync_account", account["account_id"])
+    return JSONResponse(status_code=202, content={"status": "accepted"})
+
+
+@public_router.post("/webhooks/graph/lifecycle")
+async def graph_lifecycle(request: Request) -> JSONResponse:
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise api_error(400, "bad_request", "Invalid lifecycle payload") from exc
+    if not isinstance(body, dict):
+        raise api_error(400, "bad_request", "Invalid lifecycle payload")
+
+    for notification in body.get("value", []):
+        if not isinstance(notification, dict):
+            continue
+        account = await _verified_graph_account(notification)
+        if account is None or account["status"] != "active":
+            continue
+        event = notification.get("lifecycleEvent")
+        if event in ("reauthorizationRequired", "subscriptionRemoved"):
+            await store.enqueue_job("renew_account", account["account_id"])
+        elif event == "missed":
+            await store.enqueue_job("sync_account", account["account_id"])
+    return JSONResponse(status_code=202, content={"status": "accepted"})
+
+
+def _verify_google_token(token: str, audience: str) -> None:
+    claims = id_token.verify_oauth2_token(
+        token, GoogleRequest(), audience=audience
+    )
+    if claims.get("iss") not in (
+        "accounts.google.com",
+        "https://accounts.google.com",
+    ):
+        raise ValueError("Unexpected token issuer")
+
+
+async def _verified_graph_account(notification: dict) -> dict | None:
+    subscription_id = notification.get("subscriptionId")
+    if not subscription_id:
+        return None
+    account = await store.get_account_by_subscription(subscription_id)
+    if account is None:
+        return None
+    expected = (account.get("watch") or {}).get("client_state") or ""
+    provided = notification.get("clientState") or ""
+    if not expected or not secrets.compare_digest(
+        provided.encode(), expected.encode()
+    ):
+        logger.warning(
+            "Rejected Graph notification for subscription %s", subscription_id
+        )
+        return None
+    return account
