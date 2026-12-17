@@ -8,13 +8,13 @@
 <h1 align="center">Email Connector</h1>
 
 <p align="center">
-  <strong>Connect Gmail and Outlook mailboxes to the email tagging service.</strong><br/>
+  <strong>Open-source Gmail and Outlook connector for self-hosted email tagging.</strong><br/>
   OAuth · push notifications · normalization · labels and categories
 </p>
 
 ---
 
-**Most tagging services stop at the HTTP boundary.** This service is the other half: it owns the mailbox connection and feeds the tagging service clean, canonical threads.
+**Most tagging services stop at the HTTP boundary.** This open-source, self-hosted connector is the other half: it owns the mailbox connection and feeds the [Email Tagging](https://github.com/Jai-Keshav-Sharma/email-tagging) service clean, canonical threads.
 
 It holds the Gmail and Microsoft Graph credentials, receives push notifications, fetches new inbound mail, normalizes it, calls `POST /v1/tag`, and writes the returned tags back as Gmail labels or Outlook categories. The tagging service never sees a provider API.
 
