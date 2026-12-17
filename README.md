@@ -146,7 +146,7 @@ uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_
 
 The admin never types an email address, and existing mail is not backfilled: the connector stores the current sync position and processes only mail that arrives afterwards. Reconnecting an existing mailbox updates its credentials and restarts notifications under the same account.
 
-Tags are written as `{LABEL_PREFIX}{tag}`. Gmail labels are created when missing and cached in process; Outlook categories are merged into the message's existing categories. Labels are only ever added, never removed.
+Tags are written as `{LABEL_PREFIX}{tag}`. Gmail labels are created when missing and cached in process. Each Gmail label gets the next unused color from Gmail's allowed label palette; existing connector labels without a color are colored on first use, and colors set in Gmail are left untouched. Outlook categories are merged into the message's existing categories. Labels are only ever added, never removed.
 
 ## Provider setup
 

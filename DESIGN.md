@@ -274,7 +274,10 @@ Label naming: `LABEL_PREFIX + tag`, e.g. `product_inquiry` or `ai/product_inquir
 
 - **Gmail:** labels must exist before they can be applied. The connector lists
   labels (cached briefly in process), creates missing ones, then calls
-  `messages.modify` with `addLabelIds`.
+  `messages.modify` with `addLabelIds`. New labels get the next unused color
+  from Gmail's fixed palette, so tags are visually distinct. The API only
+  accepts preset hex colors; existing labels without a color are patched on
+  first use, and a color already set in Gmail is left alone.
 - **Outlook:** categories are plain strings. `PATCH` the message with the union
   of its existing categories and the new names.
 

@@ -35,6 +35,46 @@ SCOPES = [
     "https://www.googleapis.com/auth/gmail.send",
 ]
 LABEL_CACHE_TTL = timedelta(minutes=10)
+# Gmail only accepts label colors from a fixed palette. Each entry is a
+# background/text pair that is readable and allowed by the API.
+LABEL_COLORS = (
+    {"backgroundColor": "#4a86e8", "textColor": "#ffffff"},  # blue
+    {"backgroundColor": "#16a766", "textColor": "#ffffff"},  # green
+    {"backgroundColor": "#a479e2", "textColor": "#ffffff"},  # purple
+    {"backgroundColor": "#fad165", "textColor": "#000000"},  # yellow
+    {"backgroundColor": "#fb4c2f", "textColor": "#ffffff"},  # red
+    {"backgroundColor": "#2da2bb", "textColor": "#ffffff"},  # teal
+    {"backgroundColor": "#ffad47", "textColor": "#000000"},  # orange
+    {"backgroundColor": "#f691b3", "textColor": "#000000"},  # pink
+    {"backgroundColor": "#43d692", "textColor": "#000000"},  # mint
+    {"backgroundColor": "#1c4587", "textColor": "#ffffff"},  # dark blue
+    {"backgroundColor": "#076239", "textColor": "#ffffff"},  # dark green
+    {"backgroundColor": "#822111", "textColor": "#ffffff"},  # dark red
+    {"backgroundColor": "#41236d", "textColor": "#ffffff"},  # dark purple
+    {"backgroundColor": "#a46a21", "textColor": "#ffffff"},  # dark orange
+    {"backgroundColor": "#83334c", "textColor": "#ffffff"},  # dark pink
+    {"backgroundColor": "#7a4706", "textColor": "#ffffff"},  # brown
+)
+
+
+def next_label_color(labels: dict[str, dict], prefix: str) -> dict[str, str]:
+    """Pick the next palette color that no other connector label uses."""
+    own = [
+        label
+        for name, label in labels.items()
+        if name.startswith(prefix) and label.get("type") != "system"
+    ]
+    used = {
+        label["color"]["backgroundColor"]
+        for label in own
+        if label.get("color")
+    }
+    start = len(own) % len(LABEL_COLORS)
+    for offset in range(len(LABEL_COLORS)):
+        color = LABEL_COLORS[(start + offset) % len(LABEL_COLORS)]
+        if color["backgroundColor"] not in used:
+            return dict(color)
+    return dict(LABEL_COLORS[start])
 
 
 class GmailProvider(Provider):
@@ -42,7 +82,7 @@ class GmailProvider(Provider):
     renew_margin = timedelta(days=6)
 
     def __init__(self) -> None:
-        self._label_cache: dict[str, tuple[datetime, dict[str, str]]] = {}
+        self._label_cache: dict[str, tuple[datetime, dict[str, dict]]] = {}
 
     @property
     def redirect_uri(self) -> str:
@@ -321,52 +361,65 @@ class GmailProvider(Provider):
         names = [f"{settings.label_prefix}{tag}" for tag in tags]
         if not names:
             return []
-        label_ids = await self._label_ids(account)
+        labels = await self._labels(account)
 
         for name in names:
-            if name in label_ids:
-                continue
-            try:
-                created = await self._request(
-                    "POST",
-                    "/labels",
+            if name not in labels:
+                try:
+                    created = await self._request(
+                        "POST",
+                        "/labels",
+                        account,
+                        json={
+                            "name": name,
+                            "labelListVisibility": "labelShow",
+                            "messageListVisibility": "show",
+                            "color": next_label_color(
+                                labels, settings.label_prefix
+                            ),
+                        },
+                    )
+                    labels[name] = created
+                except ProviderError as exc:
+                    if exc.status != 409:
+                        raise
+                    labels = await self._load_labels(account)
+                    if name not in labels:
+                        raise
+
+            label = labels[name]
+            if not label.get("color"):
+                color = next_label_color(labels, settings.label_prefix)
+                await self._request(
+                    "PATCH",
+                    f"/labels/{label['id']}",
                     account,
-                    json={
-                        "name": name,
-                        "labelListVisibility": "labelShow",
-                        "messageListVisibility": "show",
-                    },
+                    json={"color": color},
                 )
-                label_ids[name] = created["id"]
-            except ProviderError as exc:
-                if exc.status != 409:
-                    raise
-                label_ids = await self._load_labels(account)
-                if name not in label_ids:
-                    raise
+                label["color"] = color
 
         self._label_cache[account["account_id"]] = (
             utcnow() + LABEL_CACHE_TTL,
-            label_ids,
+            labels,
         )
         await self._request(
             "POST",
             f"/messages/{message_id}/modify",
             account,
-            json={"addLabelIds": [label_ids[name] for name in names]},
+            json={"addLabelIds": [labels[name]["id"] for name in names]},
         )
         return names
 
-    async def _label_ids(self, account: dict) -> dict[str, str]:
+    async def _labels(self, account: dict) -> dict[str, dict]:
         cached = self._label_cache.get(account["account_id"])
         if cached and cached[0] > utcnow():
             return dict(cached[1])
         return await self._load_labels(account)
 
-    async def _load_labels(self, account: dict) -> dict[str, str]:
+    async def _load_labels(self, account: dict) -> dict[str, dict]:
         payload = await self._request("GET", "/labels", account)
         labels = {
-            label["name"]: label["id"] for label in payload.get("labels", [])
+            label["name"]: label for label in payload.get("labels", [])
         }
         self._label_cache[account["account_id"]] = (
             utcnow() + LABEL_CACHE_TTL,
