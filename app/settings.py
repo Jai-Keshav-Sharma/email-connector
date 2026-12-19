@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     tagging_base_url: str
     tagging_api_key: str = Field(min_length=1)
 
+    drafter_base_url: str
+    drafter_api_key: str = Field(min_length=1)
+
     public_base_url: str
 
     google_client_id: str | None = None

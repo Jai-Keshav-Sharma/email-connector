@@ -15,7 +15,7 @@ class Address(BaseModel):
 
 
 class EmailMessage(BaseModel):
-    """One message in the thread, including fields the reply path will need."""
+    """One message in the thread, including headers used by reply delivery."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -52,7 +52,7 @@ class EmailMessage(BaseModel):
 
 
 class CanonicalEmail(BaseModel):
-    """Normalized email passed to the tagging service and, later, auto-reply."""
+    """Normalized email passed to the tagging and drafting services."""
 
     namespace: str
     account_id: str
@@ -74,6 +74,12 @@ class CanonicalEmail(BaseModel):
             "messages": [message.to_tag_request() for message in self.messages],
         }
 
+    def to_draft_request(self, tags: list[Tag]) -> dict:
+        return {
+            **self.to_tag_request(),
+            "tags": [tag.model_dump() for tag in tags],
+        }
+
 
 class Tag(BaseModel):
     tag: str = Field(min_length=1)
@@ -83,6 +89,23 @@ class Tag(BaseModel):
 class TagResponse(BaseModel):
     run_id: str
     tags: list[Tag]
+
+
+DraftAction = Literal["draft", "send", "none"]
+DraftMode = Literal["template", "free_form", "fallback", "none"]
+DraftFormat = Literal["text", "html"]
+FallbackReason = Literal["no_match", "unfilled_placeholders", "llm_error"]
+
+
+class DraftResponse(BaseModel):
+    run_id: str
+    action: DraftAction
+    mode: DraftMode
+    format: DraftFormat
+    template_id: str | None = None
+    body: str | None = None
+    missing_placeholders: list[str] = []
+    fallback_reason: FallbackReason | None = None
 
 
 class AccountRequest(BaseModel):

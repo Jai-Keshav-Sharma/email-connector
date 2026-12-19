@@ -15,6 +15,8 @@ from app.providers.base import (
     ProviderError,
     ProviderNotConfigured,
     ReauthRequired,
+    ReplyRequest,
+    ReplyResult,
     SkipMessage,
     SyncResult,
     TokenSet,
@@ -393,6 +395,50 @@ class OutlookProvider(Provider):
                 json={"categories": merged},
             )
         return names
+
+    async def create_draft(
+        self, account: dict, reply: ReplyRequest
+    ) -> ReplyResult:
+        draft = await self._create_reply_draft(account, reply)
+        return ReplyResult(
+            provider_message_id=draft["id"],
+            thread_id=draft.get("conversationId") or reply.thread_id,
+            draft_id=draft["id"],
+        )
+
+    async def send_reply(
+        self, account: dict, reply: ReplyRequest
+    ) -> ReplyResult:
+        draft = await self._create_reply_draft(account, reply)
+        await self._request(
+            "POST", f"/me/messages/{draft['id']}/send", account, json={}
+        )
+        return ReplyResult(
+            provider_message_id=draft["id"],
+            thread_id=draft.get("conversationId") or reply.thread_id,
+        )
+
+    async def _create_reply_draft(
+        self, account: dict, reply: ReplyRequest
+    ) -> dict:
+        draft = await self._request(
+            "POST", f"/me/messages/{reply.message_id}/createReply", account, json={}
+        )
+        draft_id = draft["id"]
+        await self._request(
+            "PATCH",
+            f"/me/messages/{draft_id}",
+            account,
+            json={
+                "body": {
+                    "contentType": (
+                        "html" if reply.body_format == "html" else "text"
+                    ),
+                    "content": reply.body,
+                }
+            },
+        )
+        return draft
 
 
 def _checked(response: httpx.Response, method: str, path: str) -> dict:

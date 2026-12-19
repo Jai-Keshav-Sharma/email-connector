@@ -8,21 +8,22 @@
 <h1 align="center">Email Connector</h1>
 
 <p align="center">
-  <strong>Open-source Gmail and Outlook connector for self-hosted email tagging.</strong><br/>
-  OAuth · push notifications · normalization · labels and categories
+  <strong>Open-source Gmail and Outlook connector for self-hosted email tagging, drafting, and sending.</strong><br/>
+  OAuth · push notifications · normalization · labels · drafts and replies
 </p>
 
 ---
 
-**Most tagging services stop at the HTTP boundary.** This open-source, self-hosted connector is the other half: it owns the mailbox connection and feeds the [Email Tagging](https://github.com/Jai-Keshav-Sharma/email-tagging) service clean, canonical threads.
+**Most tagging and drafting services stop at the HTTP boundary.** This open-source, self-hosted connector is the other half: it owns the mailbox connection and feeds [Email Tagging](https://github.com/Jai-Keshav-Sharma/email-tagging) and [Email Drafter](https://github.com/Jai-Keshav-Sharma/email-drafter) clean, canonical threads.
 
-It holds the Gmail and Microsoft Graph credentials, receives push notifications, fetches new inbound mail, normalizes it, calls `POST /v1/tag`, and writes the returned tags back as Gmail labels or Outlook categories. The tagging service never sees a provider API.
+It holds the Gmail and Microsoft Graph credentials, receives push notifications, fetches new inbound mail, normalizes it, calls `POST /v1/tag`, writes the returned tags back as Gmail labels or Outlook categories, then calls `POST /v1/draft` and either stages the reply as a provider draft or sends it in the same thread. Neither the tagging nor the drafting service sees a provider API.
 
 <p align="center">
   <a href="#how-it-works">How it works</a> ·
   <a href="#in-gmail">In Gmail</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#connect-a-mailbox">Connect a mailbox</a> ·
+  <a href="#drafting-and-replies">Drafting and replies</a> ·
   <a href="#provider-setup">Provider setup</a> ·
   <a href="#admin-api">Admin API</a> ·
   <a href="#project-map">Project map</a> ·
@@ -38,7 +39,9 @@ Gmail ──Pub/Sub push──┐
                       ├─▶ webhook route ──▶ jobs (Mongo) ──▶ worker ──▶ tagging service
 Graph ────push────────┘                                          │
                                                                  ├─▶ Gmail labels / Graph categories
-                                                                 └─▶ (later) auto-reply, then send
+                                                                 │
+                                                                 ├─▶ drafting service
+                                                                 └─▶ Gmail drafts · Outlook drafts · send reply
 ```
 
 1. **Connect.** `POST /admin/accounts` returns a provider authorization URL. After consent, the callback stores encrypted tokens and starts push notifications.
@@ -46,6 +49,8 @@ Graph ────push────────┘                               
 3. **Sync.** The worker pulls only new Inbox messages after the stored cursor and enqueues a `process_message` job per message.
 4. **Fetch and normalize.** The provider adapter fetches the full thread (oldest to newest, drafts excluded) and builds the canonical email event.
 5. **Tag and label.** The worker calls the tagging service, adds the returned tags as labels or categories, and records the result on the message document.
+6. **Gate and draft.** The connector applies its reply gates, calls the drafting service with the canonical email and tags, and stores the returned draft on the message document.
+7. **Deliver.** The worker creates a provider draft or sends a threaded reply according to the drafting service's `action` (`draft`, `send`, or `none`); the drafting service never touches provider APIs.
 
 One FastAPI process runs the API and an in-process worker; there is no second container. MongoDB is the only state store, so several replicas are safe because job claiming is atomic. See [DESIGN.md](DESIGN.md) for the full design and decisions.
 
@@ -63,7 +68,7 @@ A single-tag thread follows the same path:
 
 ### Run it locally
 
-You need Python 3.12+, [uv](https://docs.astral.sh/uv/), a MongoDB instance, the tagging service, and a provider app (Google, Microsoft, or both).
+You need Python 3.12+, [uv](https://docs.astral.sh/uv/), a MongoDB instance, the tagging service, the drafting service, and a provider app (Google, Microsoft, or both).
 
 ```bash
 git clone https://github.com/Jai-Keshav-Sharma/email-connector.git
@@ -73,7 +78,7 @@ cp .env.example .env   # fill in the values
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8001
 ```
 
-Open [http://localhost:8001/docs](http://localhost:8001/docs). On startup the app connects to Mongo, ensures indexes, and starts the worker. The example `.env` uses port `8001` so it can run next to the tagging service on `8000`.
+Open [http://localhost:8001/docs](http://localhost:8001/docs). On startup the app connects to Mongo, ensures indexes, and starts the worker. The example `.env` uses port `8001` so it can run next to the tagging service on `8000` and the drafting service on `8002`.
 
 `GET /health` returns `{"status": "ok"}` without a key. It does not touch Mongo or providers.
 
@@ -98,10 +103,12 @@ The container exposes port `8000`, runs as a non-root user, and starts a single 
 |---|---|---|
 | `MONGODB_URI` | Yes | MongoDB connection URI. |
 | `MONGODB_DB` | No (`email_connector`) | Mongo database name. |
-| `API_KEY` | Yes | Key for `X-API-Key` on `/v1/*` routes. |
+| `API_KEY` | Yes | Reserved for `X-API-Key` on `/v1/*` routes; the connector currently exposes admin, OAuth, and webhook routes only. |
 | `ADMIN_API_KEY` | Yes | Key for `X-API-Key` on `/admin/*` routes. |
 | `TAGGING_BASE_URL` | Yes | Tagging service origin, e.g. `http://localhost:8000`. |
 | `TAGGING_API_KEY` | Yes | The tagging service's `API_KEY`. |
+| `DRAFTER_BASE_URL` | Yes | Drafting service origin, e.g. `http://localhost:8002`. |
+| `DRAFTER_API_KEY` | Yes | The drafting service's `API_KEY`. |
 | `PUBLIC_BASE_URL` | Yes | Public origin; webhook and OAuth callback URLs derive from it. HTTPS is required by both providers in production. |
 | `GOOGLE_CLIENT_ID` | For Gmail | Google OAuth client ID. |
 | `GOOGLE_CLIENT_SECRET` | For Gmail | Google OAuth client secret. |
@@ -148,6 +155,38 @@ The admin never types an email address, and existing mail is not backfilled: the
 
 Tags are written as `{LABEL_PREFIX}{tag}`. Gmail labels are created when missing and cached in process. Each Gmail label gets the next unused color from Gmail's allowed label palette; existing connector labels without a color are colored on first use, and colors set in Gmail are left untouched. Outlook categories are merged into the message's existing categories. Labels are only ever added, never removed.
 
+## Drafting and replies
+
+After labels are applied, the worker sends the canonical thread and its tags to the drafting service:
+
+```text
+POST {DRAFTER_BASE_URL}/v1/draft
+X-API-Key: {DRAFTER_API_KEY}
+```
+
+The response drives delivery:
+
+| `action` | Connector behavior |
+|---|---|
+| `draft` | Creates a reply draft in the same Gmail thread or Outlook conversation. |
+| `send` | Sends the reply in the same thread. |
+| `none` | Marks the message `no_reply` and leaves the mailbox untouched. |
+
+The drafting service returns `run_id`, `action`, `mode`, `format`, `template_id`, `body`, `missing_placeholders`, and `fallback_reason`. The connector stores that result on the message document before any provider call, so retries reuse the same reply and the same `run_id` as the idempotency key.
+
+The connector owns every send gate:
+
+- the account is active and the thread is known;
+- the inbound message is not automated or bulk (`Auto-Submitted`, `Precedence`, `List-Id`);
+- the sender and reply recipient are not the connected mailbox;
+- one automatic reply per inbound message; an existing automatic reply in the thread is recorded instead of sent again.
+
+Outgoing replies carry `Auto-Submitted: auto-replied`. Gmail receives RFC 2822 MIME with the matching `Subject`, `In-Reply-To`, `References`, and `threadId`; HTML replies use a `text/html; charset=UTF-8` part. Outlook uses `createReply` on the inbound message, patches the draft body, then leaves it as a draft or sends it.
+
+Delivery is idempotent. The `sends` collection has a unique `(account_id, idempotency_key)` index keyed by the drafting service's `run_id`. Before sending, the worker also looks for an existing automatic reply in the thread, so a crash after a provider send does not produce a duplicate.
+
+Message status moves `pending` → `classified` → `tagged` → `drafted`, `sent`, `no_reply`, or `skipped`. `failed` stays retryable with the usual backoff.
+
 ## Provider setup
 
 ### Google (Gmail)
@@ -158,7 +197,7 @@ Tags are written as `{LABEL_PREFIX}{tag}`. Gmail labels are created when missing
 4. Create a Pub/Sub topic and grant `gmail-api-push@system.gserviceaccount.com` the Publisher role.
 5. Create a push subscription on that topic pointing at `{PUBLIC_BASE_URL}/webhooks/gmail` with authentication enabled. Put the topic name in `GOOGLE_PUBSUB_TOPIC` and the push service account email in `GOOGLE_PUBSUB_AUDIENCE`.
 
-The service requests `gmail.modify` and `gmail.send` from the first consent, so sending can be added later without reconnecting.
+The service requests `gmail.modify` and `gmail.send` from the first consent, so drafts and replies work without reconnecting.
 
 ### Microsoft (Outlook)
 
@@ -215,9 +254,9 @@ Every error uses the same envelope as the tagging service:
 |---|---|---|
 | API | `app/main.py`, `app/routes.py`, `app/auth.py`, `app/errors.py` | FastAPI lifespan, health, admin/oauth/webhook routes, API-key guards, error envelope. |
 | Config & models | `app/settings.py`, `app/models.py`, `app/normalize.py`, `app/security.py` | Env settings, canonical email and tag models, HTML/address/date parsing, Fernet token encryption. |
-| Storage & jobs | `app/db.py`, `app/store.py`, `app/worker.py`, `app/connections.py` | Mongo collections and indexes, account/job/message operations, claim/lease/retry worker, OAuth account lifecycle. |
-| Providers | `app/providers/base.py`, `app/providers/gmail.py`, `app/providers/outlook.py` | Provider interface, token refresh with one retry on 401, Gmail/Graph adapters for OAuth, watch, sync, thread fetch, and labels. |
-| Tagging client | `app/tagging.py`, `app/http.py` | Tagging service call with retry classification; shared async HTTP client. |
+| Storage & jobs | `app/db.py`, `app/store.py`, `app/worker.py`, `app/connections.py` | Mongo collections and indexes, account/job/message/send operations, claim/lease/retry worker, OAuth account lifecycle. |
+| Providers | `app/providers/base.py`, `app/providers/gmail.py`, `app/providers/outlook.py` | Provider interface, token refresh with one retry on 401, Gmail/Graph adapters for OAuth, watch, sync, thread fetch, labels, drafts, and replies. |
+| Service clients | `app/tagging.py`, `app/drafter.py`, `app/http.py` | Tagging and drafting calls with retry classification; shared async HTTP client. |
 | Design | `DESIGN.md`, `Dockerfile`, `.env.example` | Design record, container image, environment template. |
 
 ## Design notes
@@ -225,8 +264,9 @@ Every error uses the same envelope as the tagging service:
 - **Push plus durable jobs.** Webhooks only verify and enqueue. All slow provider and tagging calls happen in the worker with leases, retries, and a reaper, so a container restart never loses work.
 - **Mongo over a broker.** At support-inbox volume a Mongo-backed job queue is simpler than running Redis or RabbitMQ and is already the store for accounts, cursors, and dedupe. Claiming is atomic through `findOneAndUpdate`.
 - **Tag once per message.** A unique `(account_id, message_id)` record is the dedupe gate. If applying labels fails after tagging, the retry reuses the stored tags instead of calling the tagging service again.
-- **Loop prevention belongs here.** Mail sent by the mailbox itself is skipped. The reply fields (`in_reply_to`, `references`, `auto_submitted`, `precedence`, `list_id`) are captured now and ignored by the tagging service, ready for the auto-reply path.
-- **Send contract reserved.** `POST /v1/send` is specified in [DESIGN.md](DESIGN.md) and will reuse the send scopes requested from day one; it is not enabled in v1.
+- **Reply gates live here.** Mail sent by the mailbox itself is skipped, and automated or bulk mail (`Auto-Submitted`, `Precedence`, `List-Id`) never gets a reply. The connector also allows one automatic reply per inbound message.
+- **Drafting is an HTTP call; delivery is provider-owned.** The worker stores the drafting result before touching the provider, then creates a Gmail draft or Outlook draft, or sends a threaded reply. The drafting service never holds provider credentials.
+- **Idempotent delivery.** The drafting service's `run_id` is the send key, and the thread is checked for an existing automatic reply before a send, so retries do not duplicate drafts or replies.
 
 ---
 

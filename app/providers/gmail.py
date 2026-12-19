@@ -1,6 +1,8 @@
 import base64
 import logging
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage as MimeMessage
+from email.utils import formataddr
 from urllib.parse import urlencode
 
 import httpx
@@ -15,6 +17,8 @@ from app.providers.base import (
     ProviderError,
     ProviderNotConfigured,
     ReauthRequired,
+    ReplyRequest,
+    ReplyResult,
     SkipMessage,
     SyncResult,
     TokenSet,
@@ -216,6 +220,8 @@ class GmailProvider(Provider):
                 transient=is_transient_status(response.status_code),
                 status=response.status_code,
             )
+        if response.status_code == 204 or not response.content:
+            return {}
         return response.json()
 
     async def _watch(self, account: dict) -> tuple[str, dict]:
@@ -410,6 +416,38 @@ class GmailProvider(Provider):
         )
         return names
 
+    async def create_draft(
+        self, account: dict, reply: ReplyRequest
+    ) -> ReplyResult:
+        raw = _encode_reply(account, reply)
+        payload = await self._request(
+            "POST",
+            "/drafts",
+            account,
+            json={"message": {"raw": raw, "threadId": reply.thread_id}},
+        )
+        message = payload.get("message") or {}
+        return ReplyResult(
+            provider_message_id=message.get("id") or payload["id"],
+            thread_id=message.get("threadId") or reply.thread_id,
+            draft_id=payload.get("id"),
+        )
+
+    async def send_reply(
+        self, account: dict, reply: ReplyRequest
+    ) -> ReplyResult:
+        raw = _encode_reply(account, reply)
+        payload = await self._request(
+            "POST",
+            "/messages/send",
+            account,
+            json={"raw": raw, "threadId": reply.thread_id},
+        )
+        return ReplyResult(
+            provider_message_id=payload["id"],
+            thread_id=payload.get("threadId") or reply.thread_id,
+        )
+
     async def _labels(self, account: dict) -> dict[str, dict]:
         cached = self._label_cache.get(account["account_id"])
         if cached and cached[0] > utcnow():
@@ -426,6 +464,27 @@ class GmailProvider(Provider):
             labels,
         )
         return dict(labels)
+
+
+def _encode_reply(account: dict, reply: ReplyRequest) -> str:
+    message = MimeMessage()
+    message["From"] = account["email"]
+    message["To"] = _format_recipient(reply.recipient)
+    message["Subject"] = reply.subject
+    if reply.in_reply_to:
+        message["In-Reply-To"] = reply.in_reply_to
+    if reply.references:
+        message["References"] = " ".join(reply.references)
+    message["Auto-Submitted"] = "auto-replied"
+    subtype = "html" if reply.body_format == "html" else "plain"
+    message.set_content(reply.body, subtype=subtype, charset="utf-8")
+    return base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
+
+
+def _format_recipient(address) -> str:
+    if address.name:
+        return formataddr((address.name, address.email))
+    return address.email
 
 
 def _json_or_empty(response: httpx.Response) -> dict:

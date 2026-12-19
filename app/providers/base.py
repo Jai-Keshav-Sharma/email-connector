@@ -1,11 +1,12 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 import httpx
 
 from app import security, store
-from app.models import CanonicalEmail
+from app.models import Address, CanonicalEmail
 
 
 class ReauthRequired(Exception):
@@ -58,6 +59,25 @@ class SyncResult:
 class WatchResult:
     cursor: dict
     watch: dict
+
+
+@dataclass
+class ReplyRequest:
+    message_id: str
+    thread_id: str
+    recipient: Address
+    subject: str
+    in_reply_to: str | None
+    references: list[str]
+    body: str
+    body_format: Literal["text", "html"]
+
+
+@dataclass
+class ReplyResult:
+    provider_message_id: str
+    thread_id: str | None = None
+    draft_id: str | None = None
 
 
 def utcnow() -> datetime:
@@ -132,6 +152,16 @@ class Provider(ABC):
     async def apply_labels(
         self, account: dict, message_id: str, tags: list[str]
     ) -> list[str]: ...
+
+    @abstractmethod
+    async def create_draft(
+        self, account: dict, reply: ReplyRequest
+    ) -> ReplyResult: ...
+
+    @abstractmethod
+    async def send_reply(
+        self, account: dict, reply: ReplyRequest
+    ) -> ReplyResult: ...
 
     async def access_token(self, account: dict, *, force: bool = False) -> str:
         """Return a valid access token, refreshing and persisting it if needed."""

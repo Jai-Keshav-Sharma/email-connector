@@ -204,6 +204,7 @@ async def reserve_message(
         "tags": [],
         "labels": [],
         "run_id": None,
+        "reply": None,
         "error": None,
         "created_at": timestamp,
         "updated_at": timestamp,
@@ -220,6 +221,33 @@ async def update_message(
 ) -> None:
     await db.messages.update_one(
         {"account_id": account_id, "message_id": message_id},
+        {"$set": {**fields, "updated_at": utcnow()}},
+    )
+
+
+# --- sends ---
+
+
+async def get_send(account_id: str, idempotency_key: str) -> dict | None:
+    return await db.sends.find_one(
+        {"account_id": account_id, "idempotency_key": idempotency_key}
+    )
+
+
+async def create_send(document: dict) -> bool:
+    """Insert a send record; False when the idempotency key already exists."""
+    try:
+        await db.sends.insert_one(document)
+        return True
+    except DuplicateKeyError:
+        return False
+
+
+async def update_send(
+    account_id: str, idempotency_key: str, fields: dict
+) -> None:
+    await db.sends.update_one(
+        {"account_id": account_id, "idempotency_key": idempotency_key},
         {"$set": {**fields, "updated_at": utcnow()}},
     )
 
