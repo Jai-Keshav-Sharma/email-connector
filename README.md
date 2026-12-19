@@ -183,6 +183,14 @@ The connector owns every send gate:
 
 Outgoing replies carry `Auto-Submitted: auto-replied`. Gmail receives RFC 2822 MIME with the matching `Subject`, `In-Reply-To`, `References`, and `threadId`; HTML replies use a `text/html; charset=UTF-8` part. Outlook uses `createReply` on the inbound message, patches the draft body, then leaves it as a draft or sends it.
 
+In Gmail, `draft` stages the reply in the thread for review:
+
+![Gmail thread with a product_inquiry label and a generated reply draft](docs/screenshots/gmail-draft-reply.png)
+
+With `send`, the reply is delivered in the same thread; the inbound message can carry several tags at once:
+
+![Gmail thread with payment_issue, product_issue, and quality_issue labels and a sent reply](docs/screenshots/gmail-sent-reply.png)
+
 Delivery is idempotent. The `sends` collection has a unique `(account_id, idempotency_key)` index keyed by the drafting service's `run_id`. Before sending, the worker also looks for an existing automatic reply in the thread, so a crash after a provider send does not produce a duplicate.
 
 Message status moves `pending` → `classified` → `tagged` → `drafted`, `sent`, `no_reply`, or `skipped`. `failed` stays retryable with the usual backoff.
