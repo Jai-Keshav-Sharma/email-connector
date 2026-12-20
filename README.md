@@ -235,7 +235,7 @@ A mailbox `status` is `pending`, `active`, `needs_reauth`, or `error`. When a re
 
 ### Error envelope
 
-Every error uses the same envelope as the tagging service:
+Every error uses a consistent `error` object envelope (`code` and `message`):
 
 ```json
 {
