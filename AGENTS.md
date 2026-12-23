@@ -65,11 +65,16 @@ uv run --frozen pytest -q
 - Message statuses include `pending`, `classified`, `tagged`, `drafted`,
   `sent`, `no_reply`, `skipped`, and `failed`; see `app/worker.py` and README
   for details.
-- Planned control-plane features not yet implemented here: per-tenant endpoint
-  overrides (`tagging_base_url` / `drafter_base_url` plus optional encrypted
-  API keys), per-account `tagging_enabled` / `autoreply_enabled` flags, and
-  admin read endpoints for message/activity records. See
-  `../control-plane/DESIGN.md` and `../control-plane/INTEGRATIONS.md`.
+- Planned connector changes (design finalized, not yet implemented; see
+  `../control-plane/DESIGN.md` and `../control-plane/INTEGRATIONS.md`):
+  per-tenant endpoint URL overrides (`tagging_url` / `drafting_url`, full URLs,
+  no per-tenant keys) stored in connector tenant settings; global env rename to
+  `TAGGING_URL` / `DRAFTER_URL` replacing `TAGGING_BASE_URL` /
+  `DRAFTER_BASE_URL`; outbound calls use the shared `API_KEY` instead of
+  `TAGGING_API_KEY` / `DRAFTER_API_KEY`; per-account `tagging_enabled` /
+  `drafting_enabled` toggles; canonical email content and explicit
+  `tagging_run_id` / `drafting_run_id` (including preserved failed-run ids) on
+  message documents; admin read endpoints for messages and threads.
 
 ## Rules
 
