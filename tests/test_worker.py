@@ -16,14 +16,16 @@ from app.models import (
 from app.providers.base import ProviderError, ReplyResult
 
 
-def _account() -> dict:
-    return {
+def _account(**overrides) -> dict:
+    account = {
         "account_id": "acc-1",
         "namespace": "acme-ecom",
         "provider": "gmail",
         "email": "support@acme.com",
         "status": "active",
     }
+    account.update(overrides)
+    return account
 
 
 def _message(**overrides) -> EmailMessage:
@@ -228,8 +230,13 @@ def _setup(
     draft_response=None,
     message: dict | None = None,
     tenant_settings=None,
+    account_overrides: dict | None = None,
 ):
-    fake_store = FakeStore(_account(), message, tenant_settings=tenant_settings)
+    fake_store = FakeStore(
+        _account(**(account_overrides or {})),
+        message,
+        tenant_settings=tenant_settings,
+    )
     _patch_store(monkeypatch, fake_store)
     provider = FakeProvider(canonical or _canonical())
     monkeypatch.setattr(worker, "get_provider", lambda name: provider)
@@ -273,6 +280,38 @@ async def test_process_message_routes_via_tenant_endpoint_overrides(monkeypatch)
     message = fake_store.messages[("acc-1", "msg-1")]
     assert message["tagging_endpoint"] == "https://custom-tag.example/v1/tag"
     assert message["drafting_endpoint"] == "https://custom-draft.example/v1/draft"
+
+
+async def test_process_message_skips_terminal_when_tagging_disabled(monkeypatch):
+    instance, fake_store, provider, calls = _setup(
+        monkeypatch, account_overrides={"tagging_enabled": False}
+    )
+
+    await instance._run(_job())
+
+    assert calls["tag"] == []
+    assert calls["draft"] == []
+    assert provider.labels_calls == []
+    message = fake_store.messages[("acc-1", "msg-1")]
+    assert message["status"] == "skipped"
+    assert "Tagging is disabled" in message["error"]
+    assert fake_store.completed_jobs == ["job-1"]
+
+
+async def test_process_message_skips_terminal_when_drafting_disabled(monkeypatch):
+    instance, fake_store, provider, calls = _setup(
+        monkeypatch, account_overrides={"drafting_enabled": False}
+    )
+
+    await instance._run(_job())
+
+    assert calls["tag"] != []
+    assert calls["draft"] == []
+    assert provider.labels_calls == [["product_issue"]]
+    message = fake_store.messages[("acc-1", "msg-1")]
+    assert message["status"] == "skipped"
+    assert "Drafting is disabled" in message["error"]
+    assert fake_store.completed_jobs == ["job-1"]
 
 
 async def test_process_message_tags_labels_drafts_and_records_send(monkeypatch):

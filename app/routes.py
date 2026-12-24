@@ -24,6 +24,7 @@ from app.errors import api_error
 from app.models import (
     AccountIdRequest,
     AccountRequest,
+    AccountTogglesRequest,
     TenantSettingsRequest,
 )
 from app.providers.base import ProviderNotConfigured
@@ -87,6 +88,40 @@ async def sync_account(payload: AccountIdRequest) -> dict:
             404, "account_not_found", f"Account {payload.account_id!r} not found"
         )
     return {"account_id": payload.account_id, "queued": True}
+
+
+@admin_router.post("/account/toggles")
+async def set_account_toggles(payload: AccountTogglesRequest) -> dict:
+    """Update per-mailbox tagging/drafting toggles; changes apply to queued mail."""
+    if payload.tagging_enabled is None and payload.drafting_enabled is None:
+        raise api_error(
+            400, "bad_request", "Set tagging_enabled or drafting_enabled"
+        )
+    account = await store.get_account(payload.account_id)
+    if account is None:
+        raise api_error(
+            404,
+            "account_not_found",
+            f"Account {payload.account_id!r} not found",
+        )
+    fields = {
+        key: value
+        for key, value in (
+            ("tagging_enabled", payload.tagging_enabled),
+            ("drafting_enabled", payload.drafting_enabled),
+        )
+        if value is not None
+    }
+    await store.update_account(payload.account_id, fields)
+    return {
+        "account_id": payload.account_id,
+        "tagging_enabled": account.get("tagging_enabled", True)
+        if "tagging_enabled" not in fields
+        else fields["tagging_enabled"],
+        "drafting_enabled": account.get("drafting_enabled", True)
+        if "drafting_enabled" not in fields
+        else fields["drafting_enabled"],
+    }
 
 
 # --- tenant settings ---

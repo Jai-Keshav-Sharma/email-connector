@@ -118,6 +118,14 @@ class AccountIdRequest(BaseModel):
     account_id: str = Field(min_length=1)
 
 
+class AccountTogglesRequest(BaseModel):
+    """Per-mailbox processing toggles; at least one must be present."""
+
+    account_id: str = Field(min_length=1)
+    tagging_enabled: bool | None = None
+    drafting_enabled: bool | None = None
+
+
 class TenantSettingsRequest(BaseModel):
     """Per-tenant endpoint overrides.
 

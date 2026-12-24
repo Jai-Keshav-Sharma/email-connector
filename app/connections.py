@@ -128,6 +128,8 @@ def account_view(account: dict) -> dict:
         "provider": account["provider"],
         "email": account.get("email"),
         "status": account["status"],
+        "tagging_enabled": account.get("tagging_enabled", True),
+        "drafting_enabled": account.get("drafting_enabled", True),
         "cursor": account.get("cursor") or {},
         "watch_expires_at": watch.get("expires_at"),
         "last_error": account.get("last_error"),

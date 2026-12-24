@@ -170,6 +170,17 @@ class Worker:
         if current.from_address.email.lower() == account["email"].lower():
             raise SkipMessage("Message was sent by the mailbox itself")
 
+        if not account.get("tagging_enabled", True):
+            await store.update_message(
+                account["account_id"],
+                message_id,
+                {
+                    "status": "skipped",
+                    "error": "Tagging is disabled for this mailbox",
+                },
+            )
+            return
+
         # A retry after a labelling or drafting failure reuses the tags already fetched.
         if existing.get("tagging_run_id"):
             tags = [Tag.model_validate(tag) for tag in existing["tags"]]
@@ -204,6 +215,17 @@ class Worker:
                 "error": None,
             },
         )
+
+        if not account.get("drafting_enabled", True):
+            await store.update_message(
+                account["account_id"],
+                message_id,
+                {
+                    "status": "skipped",
+                    "error": "Drafting is disabled for this mailbox",
+                },
+            )
+            return
 
         # The reply output is stored before the provider action so retries reuse
         # the same drafter run_id as the idempotency key.
