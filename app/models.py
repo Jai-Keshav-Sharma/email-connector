@@ -1,7 +1,8 @@
 from datetime import datetime
 from typing import Literal
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ProviderName = Literal["gmail", "outlook"]
 EmailSource = Literal["gmail", "outlook", "other"]
@@ -115,3 +116,26 @@ class AccountRequest(BaseModel):
 
 class AccountIdRequest(BaseModel):
     account_id: str = Field(min_length=1)
+
+
+class TenantSettingsRequest(BaseModel):
+    """Per-tenant endpoint overrides.
+
+    ``tagging_url`` / ``drafting_url`` are full http(s) endpoints. Fields
+    present in the request replace the stored value, ``null`` clears it, and
+    omitted fields are preserved (checked via ``model_fields_set``).
+    """
+
+    namespace: str = Field(min_length=1)
+    tagging_url: str | None = None
+    drafting_url: str | None = None
+
+    @field_validator("tagging_url", "drafting_url")
+    @classmethod
+    def validate_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("must be an absolute http(s) URL")
+        return value

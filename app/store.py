@@ -203,7 +203,8 @@ async def reserve_message(
         "status": "pending",
         "tags": [],
         "labels": [],
-        "run_id": None,
+        "tagging_run_id": None,
+        "drafting_run_id": None,
         "reply": None,
         "error": None,
         "created_at": timestamp,
@@ -250,6 +251,44 @@ async def update_send(
         {"account_id": account_id, "idempotency_key": idempotency_key},
         {"$set": {**fields, "updated_at": utcnow()}},
     )
+
+
+# --- tenant settings ---
+
+
+async def get_tenant_settings(namespace: str) -> dict | None:
+    return await db.tenant_settings.find_one({"namespace": namespace})
+
+
+async def list_tenant_settings() -> list[dict]:
+    return (
+        await db.tenant_settings.find({})
+        .sort("namespace", 1)
+        .to_list(length=None)
+    )
+
+
+async def upsert_tenant_settings(
+    namespace: str, tagging_url: str | None, drafting_url: str | None
+) -> dict:
+    """Full-replace upsert: present fields replace, None clears, omitted stays.
+
+    Callers fetch the current document first and pass the merged values.
+    """
+    timestamp = utcnow()
+    await db.tenant_settings.update_one(
+        {"namespace": namespace},
+        {
+            "$set": {
+                "tagging_url": tagging_url,
+                "drafting_url": drafting_url,
+                "updated_at": timestamp,
+            },
+            "$setOnInsert": {"namespace": namespace, "created_at": timestamp},
+        },
+        upsert=True,
+    )
+    return await get_tenant_settings(namespace)
 
 
 # --- oauth states ---

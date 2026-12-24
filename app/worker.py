@@ -82,10 +82,10 @@ class Worker:
                 await self._mark_needs_reauth(job["account_id"], str(exc))
             await store.fail_job(job, str(exc), permanent=not exc.transient)
         except TaggingError as exc:
-            await self._record_failure(job, str(exc))
+            await self._record_failure(job, str(exc), tagging_run_id=exc.run_id)
             await store.fail_job(job, str(exc), permanent=not exc.transient)
         except DraftingError as exc:
-            await self._record_failure(job, str(exc))
+            await self._record_failure(job, str(exc), drafting_run_id=exc.run_id)
             await store.fail_job(job, str(exc), permanent=not exc.transient)
         except Exception as exc:
             logger.exception("Job %s failed unexpectedly", job["_id"])
@@ -132,6 +132,15 @@ class Worker:
         message_id = job["payload"]["message_id"]
         thread_id = job["payload"].get("thread_id")
 
+        # Per-tenant endpoint overrides apply on the next job without a restart.
+        tenant_settings_doc = await store.get_tenant_settings(account["namespace"])
+        tagging_endpoint = (
+            (tenant_settings_doc or {}).get("tagging_url") or settings.tagging_url
+        )
+        drafting_endpoint = (
+            (tenant_settings_doc or {}).get("drafting_url") or settings.drafter_url
+        )
+
         existing = await store.get_message(account["account_id"], message_id)
         if existing and existing["status"] in TERMINAL_STATUSES:
             return
@@ -149,17 +158,26 @@ class Worker:
             ),
             canonical.messages[-1],
         )
+
+        # Store the canonical copy before any gate so the portal can show the
+        # body and thread even for skipped and failed messages.
+        await store.update_message(
+            account["account_id"],
+            message_id,
+            _canonical_fields(canonical, current),
+        )
+
         if current.from_address.email.lower() == account["email"].lower():
             raise SkipMessage("Message was sent by the mailbox itself")
 
         # A retry after a labelling or drafting failure reuses the tags already fetched.
-        if existing["run_id"]:
+        if existing.get("tagging_run_id"):
             tags = [Tag.model_validate(tag) for tag in existing["tags"]]
-            run_id = existing["run_id"]
+            tagging_run_id = existing["tagging_run_id"]
         else:
-            response = await tag_email(canonical)
+            response = await tag_email(canonical, url=tagging_endpoint)
             tags = response.tags
-            run_id = response.run_id
+            tagging_run_id = response.run_id
             await store.update_message(
                 account["account_id"],
                 message_id,
@@ -167,7 +185,8 @@ class Worker:
                     "status": "classified",
                     "thread_id": canonical.thread_id or thread_id,
                     "tags": [tag.model_dump() for tag in tags],
-                    "run_id": run_id,
+                    "tagging_run_id": tagging_run_id,
+                    "tagging_endpoint": tagging_endpoint,
                     "error": None,
                 },
             )
@@ -200,16 +219,32 @@ class Worker:
                 )
                 return
 
-            draft = await draft_email(canonical, tags)
+            draft = await draft_email(canonical, tags, url=drafting_endpoint)
             reply = draft.model_dump(mode="json")
             if reply["action"] != "none" and not reply.get("body"):
+                # Keep the drafter run for the portal even though the reply is
+                # unusable.
+                await store.update_message(
+                    account["account_id"],
+                    message_id,
+                    {
+                        "reply": reply,
+                        "drafting_run_id": reply["run_id"],
+                        "drafting_endpoint": drafting_endpoint,
+                    },
+                )
                 raise DraftingError(
                     "Drafting service returned an empty body", transient=False
                 )
             await store.update_message(
                 account["account_id"],
                 message_id,
-                {"reply": reply, "error": None},
+                {
+                    "reply": reply,
+                    "drafting_run_id": reply["run_id"],
+                    "drafting_endpoint": drafting_endpoint,
+                    "error": None,
+                },
             )
 
         if reply.get("action") == "none":
@@ -353,13 +388,25 @@ class Worker:
             account_id, {"status": "needs_reauth", "last_error": error}
         )
 
-    async def _record_failure(self, job: dict, error: str) -> None:
+    async def _record_failure(
+        self,
+        job: dict,
+        error: str,
+        *,
+        tagging_run_id: str | None = None,
+        drafting_run_id: str | None = None,
+    ) -> None:
         if job["job_type"] != "process_message":
             return
+        fields: dict = {"status": "failed", "error": error}
+        if tagging_run_id:
+            fields["tagging_run_id"] = tagging_run_id
+        if drafting_run_id:
+            fields["drafting_run_id"] = drafting_run_id
         await store.update_message(
             job["account_id"],
             job["payload"]["message_id"],
-            {"status": "failed", "error": error},
+            fields,
         )
 
     async def _mark_skipped(self, job: dict, reason: str) -> None:
@@ -391,6 +438,23 @@ class Worker:
             provider = get_provider(account["provider"])
             if expires_at - now <= provider.renew_margin:
                 await store.enqueue_job("renew_account", account["account_id"])
+
+
+def _canonical_fields(
+    canonical: CanonicalEmail, current: EmailMessage
+) -> dict:
+    """Canonical content stored on the message document for the portal."""
+    snippet_source = current.body_text or ""
+    return {
+        "from_address": current.from_address.model_dump(),
+        "to": [address.model_dump() for address in current.to],
+        "cc": [address.model_dump() for address in current.cc],
+        "subject": canonical.subject,
+        "received_at": current.received_at,
+        "body_text": current.body_text,
+        "body_html": current.body_html,
+        "snippet": snippet_source[:160],
+    }
 
 
 def _reply_skip_reason(

@@ -88,7 +88,7 @@ async def test_draft_email_posts_canonical_email_with_tags(monkeypatch):
     assert len(client.calls) == 1
     call = client.calls[0]
     assert call["url"] == "http://localhost:8002/v1/draft"
-    assert call["headers"] == {"X-API-Key": drafter_module.settings.drafter_api_key}
+    assert call["headers"] == {"X-API-Key": drafter_module.settings.api_key}
     assert call["timeout"] == 240.0
     payload = call["json"]
     assert payload["namespace"] == "acme-ecom"

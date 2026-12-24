@@ -103,12 +103,10 @@ The container exposes port `8000`, runs as a non-root user, and starts a single 
 |---|---|---|
 | `MONGODB_URI` | Yes | MongoDB connection URI. |
 | `MONGODB_DB` | No (`email_connector`) | Mongo database name. |
-| `API_KEY` | Yes | Reserved for `X-API-Key` on `/v1/*` routes; the connector currently exposes admin, OAuth, and webhook routes only. |
+| `API_KEY` | Yes | Shared processing-plane key: outbound `X-API-Key` for `POST {TAGGING_URL}` and `POST {DRAFTER_URL}` (and reserved for future `/v1/*` routes). |
 | `ADMIN_API_KEY` | Yes | Key for `X-API-Key` on `/admin/*` routes. |
-| `TAGGING_BASE_URL` | Yes | Tagging service origin, e.g. `http://localhost:8000`. |
-| `TAGGING_API_KEY` | Yes | The tagging service's `API_KEY`. |
-| `DRAFTER_BASE_URL` | Yes | Drafting service origin, e.g. `http://localhost:8002`. |
-| `DRAFTER_API_KEY` | Yes | The drafting service's `API_KEY`. |
+| `TAGGING_URL` | No (`http://localhost:8000/v1/tag`) | Global tagging endpoint; overridden per tenant by tenant settings. |
+| `DRAFTER_URL` | No (`http://localhost:8002/v1/draft`) | Global drafting endpoint; overridden per tenant by tenant settings. |
 | `PUBLIC_BASE_URL` | Yes | Public origin; webhook and OAuth callback URLs derive from it. HTTPS is required by both providers in production. |
 | `GOOGLE_CLIENT_ID` | For Gmail | Google OAuth client ID. |
 | `GOOGLE_CLIENT_SECRET` | For Gmail | Google OAuth client secret. |

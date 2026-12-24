@@ -92,10 +92,13 @@ def _job() -> dict:
 
 
 class FakeStore:
-    def __init__(self, account: dict, message: dict | None = None):
+    def __init__(
+        self, account: dict, message: dict | None = None, tenant_settings=None
+    ):
         self.account = account
         self.messages: dict[tuple[str, str], dict] = {}
         self.sends: dict[tuple[str, str], dict] = {}
+        self.tenant_settings = tenant_settings
         self.completed_jobs: list = []
         self.failed_jobs: list = []
         if message is not None:
@@ -108,6 +111,9 @@ class FakeStore:
         document = self.messages.get((account_id, message_id))
         return copy.deepcopy(document) if document is not None else None
 
+    async def get_tenant_settings(self, namespace):
+        return self.tenant_settings
+
     async def reserve_message(self, account_id, message_id, thread_id):
         key = (account_id, message_id)
         if key not in self.messages:
@@ -119,7 +125,8 @@ class FakeStore:
                 "status": "pending",
                 "tags": [],
                 "labels": [],
-                "run_id": None,
+                "tagging_run_id": None,
+                "drafting_run_id": None,
                 "reply": None,
                 "error": None,
                 "created_at": now,
@@ -202,6 +209,7 @@ def _patch_store(monkeypatch, fake: FakeStore) -> None:
     for name in (
         "get_account",
         "get_message",
+        "get_tenant_settings",
         "reserve_message",
         "update_message",
         "get_send",
@@ -219,21 +227,22 @@ def _setup(
     canonical: CanonicalEmail | None = None,
     draft_response=None,
     message: dict | None = None,
+    tenant_settings=None,
 ):
-    fake_store = FakeStore(_account(), message)
+    fake_store = FakeStore(_account(), message, tenant_settings=tenant_settings)
     _patch_store(monkeypatch, fake_store)
     provider = FakeProvider(canonical or _canonical())
     monkeypatch.setattr(worker, "get_provider", lambda name: provider)
     calls = {"tag": [], "draft": []}
 
-    async def fake_tag(email):
-        calls["tag"].append(email)
+    async def fake_tag(email, *, url=None):
+        calls["tag"].append({"email": email, "url": url})
         return TagResponse(
             run_id="tag-run", tags=[Tag(tag="product_issue", confidence=0.95)]
         )
 
-    async def fake_draft(email, tags):
-        calls["draft"].append({"email": email, "tags": tags})
+    async def fake_draft(email, tags, *, url=None):
+        calls["draft"].append({"email": email, "tags": tags, "url": url})
         response = draft_response
         if isinstance(response, list):
             index = min(len(calls["draft"]) - 1, len(response) - 1)
@@ -245,6 +254,25 @@ def _setup(
     monkeypatch.setattr(worker, "tag_email", fake_tag)
     monkeypatch.setattr(worker, "draft_email", fake_draft)
     return worker.Worker(), fake_store, provider, calls
+
+
+async def test_process_message_routes_via_tenant_endpoint_overrides(monkeypatch):
+    instance, fake_store, provider, calls = _setup(
+        monkeypatch,
+        tenant_settings={
+            "namespace": "acme-ecom",
+            "tagging_url": "https://custom-tag.example/v1/tag",
+            "drafting_url": "https://custom-draft.example/v1/draft",
+        },
+    )
+
+    await instance._process_message(_job())
+
+    assert calls["tag"][0]["url"] == "https://custom-tag.example/v1/tag"
+    assert calls["draft"][0]["url"] == "https://custom-draft.example/v1/draft"
+    message = fake_store.messages[("acc-1", "msg-1")]
+    assert message["tagging_endpoint"] == "https://custom-tag.example/v1/tag"
+    assert message["drafting_endpoint"] == "https://custom-draft.example/v1/draft"
 
 
 async def test_process_message_tags_labels_drafts_and_records_send(monkeypatch):
@@ -270,7 +298,7 @@ async def test_process_message_tags_labels_drafts_and_records_send(monkeypatch):
     message = fake_store.messages[("acc-1", "msg-1")]
     assert message["status"] == "drafted"
     assert message["labels"] == ["product_issue"]
-    assert message["run_id"] == "tag-run"
+    assert message["tagging_run_id"] == "tag-run"
     assert message["error"] is None
     assert message["reply"]["run_id"] == "draft-run"
     assert message["reply"]["provider_message_id"] == "draft-msg-1"
@@ -399,7 +427,7 @@ async def test_process_message_returns_early_for_terminal_statuses(
         "status": status,
         "tags": [],
         "labels": [],
-        "run_id": "tag-run",
+        "tagging_run_id": "tag-run",
         "reply": None,
         "error": None,
     }
@@ -423,7 +451,7 @@ async def test_process_message_reuses_stored_reply_and_send_idempotency_key(
         "status": "failed",
         "tags": [{"tag": "product_issue", "confidence": 0.95}],
         "labels": [],
-        "run_id": "tag-run",
+            "tagging_run_id": "tag-run",
         "reply": stored_reply,
         "error": "prior failure",
     }
@@ -464,7 +492,7 @@ async def test_process_message_detects_existing_auto_reply_in_thread(
         "status": "failed",
         "tags": [{"tag": "product_issue", "confidence": 0.95}],
         "labels": [],
-        "run_id": "tag-run",
+            "tagging_run_id": "tag-run",
         "reply": stored_reply,
         "error": "crash after send",
     }
@@ -491,7 +519,7 @@ async def test_process_message_reuses_tags_when_retrying(monkeypatch):
         "status": "failed",
         "tags": [{"tag": "product_issue", "confidence": 0.95}],
         "labels": [],
-        "run_id": "tag-run",
+            "tagging_run_id": "tag-run",
         "reply": None,
         "error": "drafter down",
     }
@@ -526,7 +554,7 @@ async def test_worker_run_records_drafting_failure_and_retries(monkeypatch):
     message = fake_store.messages[("acc-1", "msg-1")]
     assert message["status"] == "failed"
     assert "502" in message["error"]
-    assert message["run_id"] == "tag-run"
+    assert message["tagging_run_id"] == "tag-run"
 
     await instance._run(_job())
 

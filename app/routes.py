@@ -21,7 +21,11 @@ from google.oauth2 import id_token
 from app import connections, store
 from app.auth import require_admin_key
 from app.errors import api_error
-from app.models import AccountIdRequest, AccountRequest
+from app.models import (
+    AccountIdRequest,
+    AccountRequest,
+    TenantSettingsRequest,
+)
 from app.providers.base import ProviderNotConfigured
 from app.settings import settings
 
@@ -83,6 +87,45 @@ async def sync_account(payload: AccountIdRequest) -> dict:
             404, "account_not_found", f"Account {payload.account_id!r} not found"
         )
     return {"account_id": payload.account_id, "queued": True}
+
+
+# --- tenant settings ---
+
+
+def _settings_view(document: dict) -> dict:
+    return {
+        "namespace": document["namespace"],
+        "tagging_url": document.get("tagging_url"),
+        "drafting_url": document.get("drafting_url"),
+        "updated_at": document.get("updated_at"),
+    }
+
+
+@admin_router.get("/tenant-settings")
+async def list_tenant_settings() -> list[dict]:
+    """List per-tenant endpoint overrides."""
+    return [_settings_view(doc) for doc in await store.list_tenant_settings()]
+
+
+@admin_router.post("/tenant-settings")
+async def upsert_tenant_settings(payload: TenantSettingsRequest) -> dict:
+    """Replace or clear per-tenant endpoint overrides."""
+    current = await store.get_tenant_settings(payload.namespace)
+    fields_set = payload.model_fields_set
+    tagging_url = (
+        payload.tagging_url
+        if "tagging_url" in fields_set
+        else (current or {}).get("tagging_url")
+    )
+    drafting_url = (
+        payload.drafting_url
+        if "drafting_url" in fields_set
+        else (current or {}).get("drafting_url")
+    )
+    document = await store.upsert_tenant_settings(
+        payload.namespace, tagging_url, drafting_url
+    )
+    return _settings_view(document)
 
 
 # --- oauth callback ---

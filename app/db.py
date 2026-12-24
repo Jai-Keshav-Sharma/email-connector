@@ -15,6 +15,7 @@ jobs = database[settings.mongodb_jobs_collection]
 messages = database[settings.mongodb_messages_collection]
 states = database[settings.mongodb_states_collection]
 sends = database[settings.mongodb_sends_collection]
+tenant_settings = database[settings.mongodb_tenant_settings_collection]
 
 
 async def ensure_indexes() -> None:
@@ -46,6 +47,8 @@ async def ensure_indexes() -> None:
     await sends.create_index(
         [("account_id", 1), ("idempotency_key", 1)], unique=True
     )
+
+    await tenant_settings.create_index("namespace", unique=True)
 
 
 async def close() -> None:

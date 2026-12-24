@@ -22,15 +22,13 @@ class Settings(BaseSettings):
     mongodb_messages_collection: str = "messages"
     mongodb_states_collection: str = "oauth_states"
     mongodb_sends_collection: str = "sends"
+    mongodb_tenant_settings_collection: str = "tenant_settings"
 
     api_key: str = Field(min_length=1)
     admin_api_key: str = Field(min_length=1)
 
-    tagging_base_url: str
-    tagging_api_key: str = Field(min_length=1)
-
-    drafter_base_url: str
-    drafter_api_key: str = Field(min_length=1)
+    tagging_url: str = Field(default="http://localhost:8000/v1/tag", min_length=1)
+    drafter_url: str = Field(default="http://localhost:8002/v1/draft", min_length=1)
 
     public_base_url: str
 
