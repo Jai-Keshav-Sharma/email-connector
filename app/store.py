@@ -1,6 +1,12 @@
+import base64
+import binascii
+import json
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 
+from bson import ObjectId
+from bson.errors import InvalidId
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
@@ -223,6 +229,117 @@ async def update_message(
     await db.messages.update_one(
         {"account_id": account_id, "message_id": message_id},
         {"$set": {**fields, "updated_at": utcnow()}},
+    )
+
+
+def public_message(document: dict) -> dict:
+    """Message document without the Mongo id."""
+    return {key: value for key, value in document.items() if key != "_id"}
+
+
+SUMMARY_FIELDS = (
+    "account_id",
+    "message_id",
+    "thread_id",
+    "from_address",
+    "to",
+    "cc",
+    "subject",
+    "received_at",
+    "snippet",
+    "status",
+    "tags",
+    "labels",
+    "tagging_run_id",
+    "drafting_run_id",
+    "reply",
+    "error",
+    "tagging_endpoint",
+    "drafting_endpoint",
+    "created_at",
+    "updated_at",
+)
+
+
+def message_summary(document: dict) -> dict:
+    """Explicit summary shape for list rows; no email bodies."""
+    summary = {field: document.get(field) for field in SUMMARY_FIELDS}
+    reply = summary.get("reply")
+    if isinstance(reply, dict):
+        summary["reply"] = {
+            key: value for key, value in reply.items() if key != "body"
+        }
+    return summary
+
+
+def encode_message_cursor(document: dict) -> str:
+    payload = {
+        "created_at": document["created_at"].isoformat(),
+        "id": str(document["_id"]),
+    }
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+
+
+def decode_message_cursor(cursor: str) -> dict | None:
+    """Opaque keyset cursor; None when malformed."""
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        return {
+            "created_at": datetime.fromisoformat(payload["created_at"]),
+            "id": ObjectId(payload["id"]),
+        }
+    except (KeyError, TypeError, ValueError, InvalidId, binascii.Error):
+        return None
+
+
+async def list_messages(
+    *,
+    account_ids: list[str] | None = None,
+    status: str | None = None,
+    sender: str | None = None,
+    received_after: datetime | None = None,
+    received_before: datetime | None = None,
+    limit: int = 50,
+    cursor: dict | None = None,
+) -> list[dict]:
+    """Summaries (no bodies) newest first, for admin message lists."""
+    query: dict = {}
+    if account_ids is not None:
+        query["account_id"] = {"$in": account_ids}
+    if status:
+        query["status"] = status
+    if sender:
+        query["from_address.email"] = {
+            "$regex": re.escape(sender),
+            "$options": "i",
+        }
+    received_range = {}
+    if received_after is not None:
+        received_range["$gte"] = received_after
+    if received_before is not None:
+        received_range["$lt"] = received_before
+    if received_range:
+        query["received_at"] = received_range
+    if cursor is not None:
+        query["$or"] = [
+            {"created_at": {"$lt": cursor["created_at"]}},
+            {"created_at": cursor["created_at"], "_id": {"$lt": cursor["id"]}},
+        ]
+    projection = {"body_text": 0, "body_html": 0, "reply.body": 0}
+    return (
+        await db.messages.find(query, projection)
+        .sort([("created_at", -1), ("_id", -1)])
+        .limit(limit)
+        .to_list(length=None)
+    )
+
+
+async def list_thread_messages(account_id: str, thread_id: str) -> list[dict]:
+    """Full messages (bodies included) in a thread, oldest first."""
+    return (
+        await db.messages.find({"account_id": account_id, "thread_id": thread_id})
+        .sort([("received_at", 1), ("created_at", 1)])
+        .to_list(length=None)
     )
 
 

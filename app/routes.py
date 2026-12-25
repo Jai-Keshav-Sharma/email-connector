@@ -4,6 +4,7 @@ import binascii
 import json
 import logging
 import secrets
+from datetime import datetime
 from html import escape
 
 import requests
@@ -25,7 +26,9 @@ from app.models import (
     AccountIdRequest,
     AccountRequest,
     AccountTogglesRequest,
+    MessageGetRequest,
     TenantSettingsRequest,
+    ThreadGetRequest,
 )
 from app.providers.base import ProviderNotConfigured
 from app.settings import settings
@@ -121,6 +124,98 @@ async def set_account_toggles(payload: AccountTogglesRequest) -> dict:
         "drafting_enabled": account.get("drafting_enabled", True)
         if "drafting_enabled" not in fields
         else fields["drafting_enabled"],
+    }
+
+
+# --- message reads ---
+
+
+@admin_router.get("/messages")
+async def list_messages(
+    namespace: str | None = Query(default=None),
+    account_id: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    from_: str | None = Query(default=None, alias="from"),
+    received_after: datetime | None = Query(default=None),
+    received_before: datetime | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = Query(default=None),
+) -> dict:
+    """Paginated message summaries (no bodies), newest first."""
+    account_ids: list[str] | None = None
+    if namespace is not None:
+        account_ids = [
+            account["account_id"]
+            for account in await connections.list_accounts()
+            if account["namespace"] == namespace
+        ]
+        if not account_ids:
+            return {"messages": [], "next_cursor": None}
+    if account_id is not None:
+        if account_ids is None:
+            account_ids = [account_id]
+        else:
+            account_ids = [id_ for id_ in account_ids if id_ == account_id]
+
+    cursor_doc = None
+    if cursor:
+        cursor_doc = store.decode_message_cursor(cursor)
+        if cursor_doc is None:
+            raise api_error(400, "bad_request", "Invalid cursor")
+
+    documents = await store.list_messages(
+        account_ids=account_ids,
+        status=status,
+        sender=from_,
+        received_after=received_after,
+        received_before=received_before,
+        limit=limit,
+        cursor=cursor_doc,
+    )
+
+    accounts = {
+        account["account_id"]: account
+        for account in await connections.list_accounts()
+    }
+    items = []
+    for document in documents:
+        account = accounts.get(document["account_id"], {})
+        items.append(
+            {
+                **store.message_summary(document),
+                "namespace": account.get("namespace"),
+                "provider": account.get("provider"),
+                "mailbox": account.get("email"),
+            }
+        )
+
+    next_cursor = (
+        store.encode_message_cursor(documents[-1])
+        if len(documents) == limit
+        else None
+    )
+    return {"messages": items, "next_cursor": next_cursor}
+
+
+@admin_router.post("/message/get")
+async def get_message(payload: MessageGetRequest) -> dict:
+    """Full message including body_text and body_html."""
+    document = await store.get_message(payload.account_id, payload.message_id)
+    if document is None:
+        raise api_error(404, "message_not_found", "Message not found")
+    return store.public_message(document)
+
+
+@admin_router.post("/thread/get")
+async def get_thread(payload: ThreadGetRequest) -> dict:
+    """All messages in a thread with bodies, oldest first."""
+    documents = await store.list_thread_messages(
+        payload.account_id, payload.thread_id
+    )
+    if not documents:
+        raise api_error(404, "message_not_found", "Thread not found")
+    return {
+        "messages": [store.public_message(document) for document in documents]
     }
 
 

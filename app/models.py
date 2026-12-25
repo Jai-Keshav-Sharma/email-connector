@@ -126,6 +126,16 @@ class AccountTogglesRequest(BaseModel):
     drafting_enabled: bool | None = None
 
 
+class MessageGetRequest(BaseModel):
+    account_id: str = Field(min_length=1)
+    message_id: str = Field(min_length=1)
+
+
+class ThreadGetRequest(BaseModel):
+    account_id: str = Field(min_length=1)
+    thread_id: str = Field(min_length=1)
+
+
 class TenantSettingsRequest(BaseModel):
     """Per-tenant endpoint overrides.
 

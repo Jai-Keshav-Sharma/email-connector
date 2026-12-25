@@ -48,7 +48,8 @@ uv run --frozen pytest -q
 ## Config and data
 
 - Default Mongo DB: `email_connector`; collections: `accounts`, `jobs`,
-  `messages`, `oauth_states`, `sends` (names configurable via env).
+  `messages`, `oauth_states`, `sends`, `tenant_settings` (names configurable
+  via env).
 - Provider setup and env vars: see README sections "Provider setup" and
   "Environment variables". `PUBLIC_BASE_URL` must be a stable public HTTPS
   origin in production; OAuth callback and webhook URLs derive from it.
@@ -65,16 +66,16 @@ uv run --frozen pytest -q
 - Message statuses include `pending`, `classified`, `tagged`, `drafted`,
   `sent`, `no_reply`, `skipped`, and `failed`; see `app/worker.py` and README
   for details.
-- Planned connector changes (design finalized, not yet implemented; see
-  `../control-plane/DESIGN.md` and `../control-plane/INTEGRATIONS.md`):
-  per-tenant endpoint URL overrides (`tagging_url` / `drafting_url`, full URLs,
-  no per-tenant keys) stored in connector tenant settings; global env rename to
-  `TAGGING_URL` / `DRAFTER_URL` replacing `TAGGING_BASE_URL` /
-  `DRAFTER_BASE_URL`; outbound calls use the shared `API_KEY` instead of
-  `TAGGING_API_KEY` / `DRAFTER_API_KEY`; per-account `tagging_enabled` /
-  `drafting_enabled` toggles; canonical email content and explicit
-  `tagging_run_id` / `drafting_run_id` (including preserved failed-run ids) on
-  message documents; admin read endpoints for messages and threads.
+- Control-plane additions (implemented): per-tenant endpoint URL overrides
+  (`tagging_url` / `drafting_url`, full URLs, no per-tenant keys) in the
+  `tenant_settings` collection with `GET/POST /admin/tenant-settings`; global
+  env is `TAGGING_URL` / `DRAFTER_URL` (full endpoints) and outbound calls use
+  the shared `API_KEY`; per-account `tagging_enabled` / `drafting_enabled`
+  toggles with `POST /admin/account/toggles`; canonical email content and
+  explicit `tagging_run_id` / `drafting_run_id` (including preserved failed-run
+  ids) plus `tagging_endpoint` / `drafting_endpoint` on message documents;
+  admin read endpoints `GET /admin/messages`, `POST /admin/message/get`,
+  `POST /admin/thread/get`.
 
 ## Rules
 

@@ -41,6 +41,7 @@ async def ensure_indexes() -> None:
         [("account_id", 1), ("message_id", 1)], unique=True
     )
     await messages.create_index([("account_id", 1), ("created_at", -1)])
+    await messages.create_index([("account_id", 1), ("thread_id", 1)])
 
     await states.create_index("created_at", expireAfterSeconds=600)
 

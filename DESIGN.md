@@ -513,7 +513,7 @@ index on `(job_type, account_id, payload.message_id)` where `active` is `true`.
 `active` flips to `false` when a job finishes or fails permanently, so the
 unique index is the dedupe gate for all three job types.
 
-### `messages` (dedupe)
+### `messages` (canonical record)
 
 ```json
 {
@@ -521,9 +521,20 @@ unique index is the dedupe gate for all three job types.
   "message_id": "18f2c9b7d1a2",
   "thread_id": "18f2c9a1e4b0",
   "status": "tagged",
+  "from_address": { "name": "Jane", "email": "jane@example.com" },
+  "to": [ { "name": "", "email": "support@acme.com" } ],
+  "cc": [],
+  "subject": "Payment failed",
+  "received_at": "...",
+  "body_text": "...",
+  "body_html": null,
+  "snippet": "first 160 characters of body_text",
   "tags": [ { "tag": "payment_issue", "confidence": 0.91 } ],
   "labels": ["payment_issue"],
-  "run_id": "...",
+  "tagging_run_id": "...",
+  "drafting_run_id": null,
+  "tagging_endpoint": "http://localhost:8000/v1/tag",
+  "drafting_endpoint": null,
   "reply": {
     "run_id": "run_6f1c9a2b8d3e4f5a",
     "action": "draft",
@@ -543,16 +554,25 @@ unique index is the dedupe gate for all three job types.
 }
 ```
 
-Unique index `(account_id, message_id)`. This is the duplicate gate: a message is
-processed once no matter how many notifications arrive or how often a delta is
-replayed.
+Unique index `(account_id, message_id)`; read indexes on
+`(account_id, created_at)` and `(account_id, thread_id)`. This is both the
+duplicate gate and the canonical record the control plane reads through the
+admin message APIs: canonical content (`from_address`, `to`, `cc`, `subject`,
+`received_at`, `body_text`, `body_html`, `snippet`) is stored right after the
+thread is fetched, before any gate, so skipped and failed messages still carry
+their body and thread.
 
-`run_id` is the tagging run id. Status moves `pending` → `classified` (tagging
-call done, tags and tagging `run_id` stored) → `tagged` (labels applied) →
-`drafted` (provider draft created) or `sent` (reply sent). `no_reply` means the
-drafting service returned `none` or a reply gate skipped it. `skipped` means the
-message itself was ignored (for example, sent by the mailbox). `failed` keeps the
-last error in `error`. On a retry the stored tags and stored reply are reused, so
+`tagging_run_id` is the tagging run id and `drafting_run_id` the drafting run
+id. When the tagging or drafting service fails with a `502` error envelope
+containing a `run_id`, that id is preserved on the message so a failed row can
+link to its run. `tagging_endpoint` / `drafting_endpoint` record which endpoint
+handled each call (global URL or per-tenant override). Status moves `pending` →
+`classified` (tagging call done, tags and tagging run stored) → `tagged`
+(labels applied) → `drafted` (provider draft created) or `sent` (reply sent).
+`no_reply` means the drafting service returned `none` or a reply gate skipped
+it. `skipped` means the message itself was ignored (sent by the mailbox, or
+tagging/drafting disabled by the mailbox toggles). `failed` keeps the last
+error in `error`. On a retry the stored tags and stored reply are reused, so
 tagging and drafting are not called again for the same message.
 
 ### `oauth_states`

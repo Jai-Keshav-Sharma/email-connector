@@ -221,9 +221,15 @@ All admin routes use `X-API-Key: <ADMIN_API_KEY>`. IDs stay in JSON bodies, neve
 | Route | Body | What it does |
 |---|---|---|
 | `POST /admin/accounts` | `{"namespace": "...", "provider": "gmail" \| "outlook"}` | Creates a pending account and returns `{account_id, auth_url}`. |
-| `GET /admin/accounts` | none | Lists mailboxes with provider, email, status, cursor, watch expiry, and last error. No credentials are returned. |
+| `GET /admin/accounts` | none | Lists mailboxes with provider, email, status, `tagging_enabled`/`drafting_enabled`, cursor, watch expiry, and last error. No credentials are returned. |
 | `POST /admin/account/delete` | `{"account_id": "..."}` | Stops notifications, deletes the account, its pending jobs, and its message records. Returns `{"account_id": "...", "deleted": true}`. |
 | `POST /admin/account/sync` | `{"account_id": "..."}` | Queues an immediate delta sync for an active account. Returns `{"account_id": "...", "queued": true}`. |
+| `POST /admin/account/toggles` | `{"account_id": "...", "tagging_enabled": bool?, "drafting_enabled": bool?}` | Updates per-mailbox processing toggles (at least one required). Changes apply to queued mail: `tagging_enabled=false` marks new messages terminal `skipped`; `drafting_enabled=false` tags and labels, then marks them `skipped`. Re-enabling does not replay older mail. |
+| `GET /admin/messages` | query params | Paginated message summaries (no bodies), newest first. Filters: `namespace`, `account_id`, `status`, `from` (case-insensitive sender match), `received_after`/`received_before` (ISO datetimes), `limit` (1–200, default 50), `cursor`. Returns `{"messages": [...], "next_cursor": ...}`; items are joined with `namespace`, `provider`, `mailbox`. |
+| `POST /admin/message/get` | `{"account_id": "...", "message_id": "..."}` | Full message including `body_text`/`body_html`. `404 message_not_found` when absent. |
+| `POST /admin/thread/get` | `{"account_id": "...", "thread_id": "..."}` | All messages in the thread with bodies, ordered by `received_at`. `404 message_not_found` when the thread is empty. |
+| `GET /admin/tenant-settings` | none | Lists per-tenant endpoint overrides `{namespace, tagging_url, drafting_url, updated_at}`. |
+| `POST /admin/tenant-settings` | `{"namespace": "...", "tagging_url": url \| null?, "drafting_url": url \| null?}` | Upserts per-tenant endpoint overrides (full `http(s)` URLs). Present fields replace, `null` clears, omitted fields are preserved. The worker applies overrides on the next job without a restart. |
 | `GET /oauth/{provider}/callback` | Provider redirect parameters | Completes OAuth; validated by the single-use `state`. |
 | `POST /webhooks/gmail` | Pub/Sub push payload | Verifies the OIDC token and queues a sync for the matching mailbox. |
 | `POST /webhooks/graph` | Graph notification or validation request | Echoes `validationToken` on subscription validation; verifies `clientState` and queues a sync. |
@@ -250,7 +256,7 @@ Every error uses a consistent `error` object envelope (`code` and `message`):
 | `400` | `account_not_active` | Manual sync requested for a non-active account. |
 | `400` | `invalid_state` / `oauth_denied` / `bad_request` | OAuth state missing or expired, consent denied, or callback parameters missing. |
 | `401` | `unauthorized` | Missing or wrong API key, or an unverified webhook request. |
-| `404` | `account_not_found` / `not_found` | Unknown account or route. |
+| `404` | `account_not_found` / `message_not_found` / `not_found` | Unknown account, message, or route. |
 | `422` | `validation_error` | Request validation failed. |
 | `502` | `connection_failed` | Token exchange, identity lookup, or notification setup failed during OAuth. |
 
